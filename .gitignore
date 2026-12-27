@@ -1,0 +1,15 @@
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+
+# Session-local metadata
+/copilot resume info
+
+# Local signing material and generated Android packages
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties
