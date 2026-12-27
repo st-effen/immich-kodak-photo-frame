@@ -18,6 +18,8 @@ the code manually and tested the application on the target photo frame.
 - Show complete images without cropping; unused space is filled with black.
 - Remember the device orientation across launches and follow stable sensor
   orientation changes.
+- Long-press a photo to open its context menu and view its capture date and
+  available location metadata.
 - Save the server address, API key, source, album, slideshow interval, and
   startup preference on the device.
 - Optionally launch the slideshow automatically after the device boots.

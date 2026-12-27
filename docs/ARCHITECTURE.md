@@ -38,6 +38,8 @@ The app sends the API key in the `x-api-key` request header. It uses:
   selected album as `filter.albumIds.any: [albumId]`.
 - `GET /api/assets/{id}/thumbnail?size=preview` to download each displayed
   image.
+- `GET /api/assets/{id}` on demand to show capture date and available location
+  metadata from the asset's EXIF information.
 
 The slideshow shuffles each returned batch locally. A later random batch may
 contain images that appeared in an earlier batch; cross-batch de-duplication is
@@ -67,6 +69,8 @@ the frame is slightly tilted.
 Images use `FIT_CENTER`, preserving their aspect ratio and showing the entire
 image. Any unused area remains black. The top-right controls and bottom status
 bar are hidden after five seconds without touch; the first touch reveals them.
+A long press on the displayed image opens a context menu with its capture date
+and location when Immich has that metadata.
 
 ### Boot behavior
 

@@ -1,10 +1,11 @@
 package de.steffen.immichframe;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
-import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -15,11 +16,15 @@ import android.text.InputType;
 import android.text.method.HideReturnsTransformationMethod;
 import android.text.method.PasswordTransformationMethod;
 import android.util.Log;
+import android.view.ContextMenu;
 import android.view.Gravity;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.OrientationEventListener;
 import android.view.Surface;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.AdapterView;
@@ -44,11 +49,18 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.DateFormat;
+import java.text.ParsePosition;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.net.ssl.HttpsURLConnection;
 
@@ -56,6 +68,7 @@ public final class MainActivity extends Activity {
     static final String PREFERENCES_NAME = "frame_settings";
     private static final int REQUEST_TIMEOUT_MS = 20000;
     private static final int PHOTO_BATCH_SIZE = 100;
+    private static final int MENU_PHOTO_INFORMATION = 1;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -80,6 +93,10 @@ public final class MainActivity extends Activity {
     private int generation;
     private boolean playing;
     private boolean revealingControlsGesture;
+    private float touchDownX;
+    private float touchDownY;
+    private int touchSlop;
+    private String currentPhotoId;
     private int currentScreenOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
     private int pendingScreenOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
     private OrientationEventListener orientationListener;
@@ -108,6 +125,12 @@ public final class MainActivity extends Activity {
         }
     };
 
+    private final Runnable hiddenPhotoLongPressRunnable = () -> {
+        if (revealingControlsGesture && playing && currentPhotoId != null && photoView != null) {
+            openContextMenu(photoView);
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -117,6 +140,7 @@ public final class MainActivity extends Activity {
                         | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                         | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         preferences = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE);
+        touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
         int savedOrientation = preferences.getInt("screen_orientation",
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         if (isScreenOrientation(savedOrientation)) {
@@ -192,21 +216,38 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
-        if (playing && slideshowControls != null
-                && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-            if (slideshowControls.getVisibility() != View.VISIBLE) {
+        if (playing && slideshowControls != null) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (slideshowControls.getVisibility() != View.VISIBLE) {
+                    showSlideshowControls();
+                    revealingControlsGesture = true;
+                    touchDownX = event.getX();
+                    touchDownY = event.getY();
+                    handler.postDelayed(hiddenPhotoLongPressRunnable,
+                            ViewConfiguration.getLongPressTimeout());
+                    return true;
+                }
                 showSlideshowControls();
-                revealingControlsGesture = true;
+            }
+            if (revealingControlsGesture) {
+                if (action == MotionEvent.ACTION_MOVE) {
+                    float dx = event.getX() - touchDownX;
+                    float dy = event.getY() - touchDownY;
+                    if (dx * dx + dy * dy > touchSlop * touchSlop) {
+                        handler.removeCallbacks(hiddenPhotoLongPressRunnable);
+                    }
+                } else if (action == MotionEvent.ACTION_UP
+                        || action == MotionEvent.ACTION_CANCEL) {
+                    handler.removeCallbacks(hiddenPhotoLongPressRunnable);
+                    revealingControlsGesture = false;
+                }
                 return true;
             }
-            showSlideshowControls();
-        }
-        if (revealingControlsGesture) {
-            if (event.getActionMasked() == MotionEvent.ACTION_UP
-                    || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+            if (action == MotionEvent.ACTION_CANCEL) {
+                handler.removeCallbacks(hiddenPhotoLongPressRunnable);
                 revealingControlsGesture = false;
             }
-            return true;
         }
         return super.dispatchTouchEvent(event);
     }
@@ -547,6 +588,14 @@ public final class MainActivity extends Activity {
 
         photoView = new ImageView(this);
         photoView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        registerForContextMenu(photoView);
+        photoView.setOnLongClickListener(view -> {
+            if (currentPhotoId == null) {
+                return false;
+            }
+            openContextMenu(view);
+            return true;
+        });
         root.addView(photoView, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout controls = new LinearLayout(this);
@@ -581,6 +630,26 @@ public final class MainActivity extends Activity {
         slideshowView = root;
         setContentView(root);
         showSlideshowControls();
+    }
+
+    @Override
+    public void onCreateContextMenu(ContextMenu menu, View view,
+                                    ContextMenu.ContextMenuInfo menuInfo) {
+        super.onCreateContextMenu(menu, view, menuInfo);
+        if (view == photoView && currentPhotoId != null) {
+            menu.setHeaderTitle("Foto");
+            menu.add(Menu.NONE, MENU_PHOTO_INFORMATION, Menu.NONE,
+                    "Zum Laden der Bildinformationen drücken.");
+        }
+    }
+
+    @Override
+    public boolean onContextItemSelected(MenuItem item) {
+        if (item.getItemId() == MENU_PHOTO_INFORMATION) {
+            showPhotoInformation();
+            return true;
+        }
+        return super.onContextItemSelected(item);
     }
 
     private void showSlideshowControls() {
@@ -631,10 +700,9 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     photoView.setImageBitmap(bitmap);
+                    currentPhotoId = photoId;
                     slideshowStatus.setText("");
-                    int minutes = Integer.parseInt(
-                            preferences.getString("interval_minutes", "5"));
-                    handler.postDelayed(advanceRunnable, minutes * 60L * 1000L);
+                    scheduleNextPhoto(thisGeneration);
                 });
             } catch (Exception e) {
                 handler.post(() -> {
@@ -646,6 +714,168 @@ public final class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    private void showPhotoInformation() {
+        String photoId = currentPhotoId;
+        if (photoId == null || !playing) {
+            return;
+        }
+
+        int thisGeneration = generation;
+        String server = preferences.getString("server", "");
+        String key = preferences.getString("api_key", "");
+        handler.removeCallbacks(advanceRunnable);
+        showSlideshowControls();
+        slideshowStatus.setText("Lade Bildinformationen …");
+        executor.execute(() -> {
+            try {
+                JSONObject asset = requestObject(server, key, "GET",
+                        "/api/assets/" + photoId, null);
+                String information = formatPhotoInformation(asset);
+                handler.post(() -> {
+                    if (!isCurrent(thisGeneration) || !photoId.equals(currentPhotoId)) {
+                        return;
+                    }
+                    slideshowStatus.setText("");
+                    AlertDialog dialog = new AlertDialog.Builder(this)
+                            .setTitle("Bildinformationen")
+                            .setMessage(information)
+                            .setPositiveButton("Schließen", null)
+                            .create();
+                    dialog.setOnDismissListener(ignored ->
+                            resumeSlideshowAfterInformation(thisGeneration, photoId));
+                    dialog.show();
+                });
+            } catch (Exception e) {
+                handler.post(() -> {
+                    if (!isCurrent(thisGeneration) || !photoId.equals(currentPhotoId)) {
+                        return;
+                    }
+                    slideshowStatus.setText("");
+                    AlertDialog dialog = new AlertDialog.Builder(this)
+                            .setTitle("Bildinformationen")
+                            .setMessage("Die Bildinformationen konnten nicht geladen werden: "
+                                    + e.getMessage())
+                            .setPositiveButton("Schließen", null)
+                            .create();
+                    dialog.setOnDismissListener(ignored ->
+                            resumeSlideshowAfterInformation(thisGeneration, photoId));
+                    dialog.show();
+                });
+            }
+        });
+    }
+
+    private String formatPhotoInformation(JSONObject asset) {
+        JSONObject exif = asset.optJSONObject("exifInfo");
+        String date = firstNonEmpty(
+                exif == null ? null : exif.optString("dateTimeOriginal", null),
+                asset.optString("localDateTime", null),
+                asset.optString("fileCreatedAt", null));
+        String location = formatPhotoLocation(exif);
+        return "Aufgenommen: " + (date == null ? "Nicht verfügbar" : formatPhotoDate(date))
+                + "\n\nOrt: " + location;
+    }
+
+    private String formatPhotoLocation(JSONObject exif) {
+        if (exif == null) {
+            return "Nicht verfügbar";
+        }
+
+        String place = joinNonEmpty(", ",
+                exif.optString("city", null),
+                exif.optString("state", null),
+                exif.optString("country", null));
+        double latitude = exif.optDouble("latitude", Double.NaN);
+        double longitude = exif.optDouble("longitude", Double.NaN);
+        boolean hasCoordinates = !Double.isNaN(latitude) && !Double.isInfinite(latitude)
+                && !Double.isNaN(longitude) && !Double.isInfinite(longitude)
+                && latitude >= -90 && latitude <= 90
+                && longitude >= -180 && longitude <= 180;
+        String coordinates = hasCoordinates
+                ? String.format(Locale.getDefault(), "%.5f, %.5f", latitude, longitude)
+                : null;
+        if (place != null) {
+            return coordinates == null ? place : place + " (" + coordinates + ")";
+        }
+        return coordinates == null ? "Nicht verfügbar" : coordinates;
+    }
+
+    private String formatPhotoDate(String value) {
+        String parseValue = value;
+        boolean utcSuffix = parseValue.endsWith("Z");
+        boolean hasOffset = false;
+        if (utcSuffix) {
+            parseValue = parseValue.substring(0, parseValue.length() - 1);
+        } else {
+            Matcher offset = Pattern.compile("([+-]\\d{2}):?(\\d{2})$")
+                    .matcher(parseValue);
+            if (offset.find()) {
+                parseValue = parseValue.substring(0, offset.start())
+                        + offset.group(1) + offset.group(2);
+                hasOffset = true;
+            }
+        }
+
+        String[] patterns = {
+                "yyyy-MM-dd'T'HH:mm:ss.SSS",
+                "yyyy-MM-dd'T'HH:mm:ss",
+                "yyyy:MM:dd HH:mm:ss",
+                "yyyy-MM-dd"
+        };
+        for (String basePattern : patterns) {
+            String pattern = basePattern + (hasOffset ? "Z" : "");
+            SimpleDateFormat parser = new SimpleDateFormat(pattern, Locale.US);
+            parser.setLenient(false);
+            if (utcSuffix) {
+                parser.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            }
+            ParsePosition position = new ParsePosition(0);
+            Date parsed = parser.parse(parseValue, position);
+            if (parsed != null && position.getIndex() == parseValue.length()) {
+                return DateFormat.getDateTimeInstance(
+                        DateFormat.MEDIUM, DateFormat.SHORT, Locale.getDefault()).format(parsed);
+            }
+        }
+        return value;
+    }
+
+    private String firstNonEmpty(String... values) {
+        for (String value : values) {
+            if (value != null && !value.trim().isEmpty() && !"null".equals(value)) {
+                return value;
+            }
+        }
+        return null;
+    }
+
+    private String joinNonEmpty(String delimiter, String... values) {
+        StringBuilder result = new StringBuilder();
+        for (String value : values) {
+            if (value != null && !value.trim().isEmpty() && !"null".equals(value)) {
+                if (result.length() > 0) {
+                    result.append(delimiter);
+                }
+                result.append(value.trim());
+            }
+        }
+        return result.length() == 0 ? null : result.toString();
+    }
+
+    private void resumeSlideshowAfterInformation(int thisGeneration, String photoId) {
+        if (isCurrent(thisGeneration) && photoId.equals(currentPhotoId)) {
+            scheduleNextPhoto(thisGeneration);
+        }
+    }
+
+    private void scheduleNextPhoto(int thisGeneration) {
+        if (!isCurrent(thisGeneration)) {
+            return;
+        }
+        int minutes = Integer.parseInt(preferences.getString("interval_minutes", "5"));
+        handler.removeCallbacks(advanceRunnable);
+        handler.postDelayed(advanceRunnable, minutes * 60L * 1000L);
     }
 
     private boolean isCurrent(int expectedGeneration) {
@@ -743,11 +973,13 @@ public final class MainActivity extends Activity {
                                       String path, JSONObject body) throws Exception {
         HttpURLConnection connection = openConnection(server, path, method, key);
         try {
-            connection.setDoOutput(true);
-            connection.setRequestProperty("Content-Type", "application/json");
-            byte[] data = body.toString().getBytes(StandardCharsets.UTF_8);
-            try (OutputStream output = connection.getOutputStream()) {
-                output.write(data);
+            if (body != null) {
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json");
+                byte[] data = body.toString().getBytes(StandardCharsets.UTF_8);
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(data);
+                }
             }
             int code = connection.getResponseCode();
             if (code < 200 || code >= 300) {
